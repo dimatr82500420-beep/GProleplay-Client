@@ -1,0 +1,71 @@
+name: Publish tested client
+on:
+  push:
+    branches: [main]
+    paths: [release.json]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-client
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the approved binary
+        run: |
+          set -eu
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/release.json?ref=$GITHUB_SHA" > release.json
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/binary/GProleplay-Client.jar?ref=$GITHUB_SHA" > GProleplay-Client.jar
+          python3 - <<'PY'
+          import hashlib, json, os, re, zipfile
+          from pathlib import Path
+          spec = json.loads(Path("release.json").read_bytes())
+          jar = Path("GProleplay-Client.jar")
+          with zipfile.ZipFile(jar) as z:
+              assert z.testzip() is None
+              assert z.namelist().count("fabric.mod.json") == 1
+              meta = json.loads(z.read("fabric.mod.json"))
+          assert spec["tested"] is True and meta["id"] == "gproleplay_client" and meta["environment"] == "client"
+          ver, mc = spec["version"], spec["minecraft"]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", ver)
+          assert mc == "26.3" and meta["depends"]["minecraft"] == mc and meta["version"] == ver+"+"+mc
+          assert meta["depends"]["fabricloader"] == ">=0.20.1" and meta["depends"]["java"] == ">=25"
+          sha = hashlib.sha256(jar.read_bytes()).hexdigest()
+          assert sha == spec["sha256"]
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print(f"TAG=v{ver}-mc{mc}\nMOD_VERSION={ver}\nSHA={sha}", file=out)
+          Path("notes.md").write_text(spec["notes"].strip()+"\n\nSHA-256 · `"+sha+"`\n")
+          PY
+      - name: Publish once and verify public download
+        run: |
+          set -eu
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists. Existing binaries will not be overwritten."
+            exit 1
+          fi
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [[ "$latest" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-mc26\.3$ ]]; then
+            prev=${BASH_REMATCH[1]}
+            test "$prev" != "$MOD_VERSION"
+            test "$(printf '%s\n' "$prev" "$MOD_VERSION" | sort -V | tail -1)" = "$MOD_VERSION"
+          else
+            exit 1
+          fi
+          gh release create "$TAG" GProleplay-Client.jar --target "$GITHUB_SHA" --draft --title "GProleplay Client $MOD_VERSION · Minecraft 26.3" --notes-file notes.md
+          gh release download "$TAG" -p GProleplay-Client.jar -D verified
+          echo "$SHA  verified/GProleplay-Client.jar" | sha256sum -c -
+          gh release edit "$TAG" --draft=false --latest
+          for delay in 1 4 10 20 40; do
+            sleep "$delay"
+            if curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/GProleplay-Client.jar" -o public.jar && echo "$SHA  public.jar" | sha256sum -c -; then
+              exit 0
+            fi
+          done
+          exit 1
