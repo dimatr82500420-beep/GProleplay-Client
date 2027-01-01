@@ -21,8 +21,8 @@ jobs:
       - name: Fetch and verify the approved binary
         run: |
           set -eu
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/release.json?ref=$GITHUB_SHA" > release.json
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/binary/GProleplay-Client.jar?ref=$GITHUB_SHA" > GProleplay-Client.jar
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GH_REPO/contents/release.json?ref=$GITHUB_SHA" -o release.json
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GH_REPO/contents/binary/GProleplay-Client.jar?ref=$GITHUB_SHA" -o GProleplay-Client.jar
           python3 - <<'PY'
           import hashlib, json, os, re, zipfile
           from pathlib import Path
